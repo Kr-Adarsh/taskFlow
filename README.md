@@ -1,51 +1,31 @@
 # TaskFlow; Autonomous AI Task Worker
 
-TaskFlow takes a natural-language objective and carries it out across a local company workspace. It can read source documents, look up customer accounts, enter invoices, create support tickets and analyze CSV files locally. The model chooses actions; independent verification checks the result before the run can succeed.
+TaskFlow takes an objective in plain language and works through it using a browser, local documents and a Python sandbox. You describe the outcome; the agent plans the steps, chooses tools and checks what actually happened before reporting the result.
 
-Voice input and spoken replies come from a locally built speech layer, adapted from my [whisper-dictate](https://github.com/kr-adarsh/whisper-dictate) project. It uses Faster-Whisper and Silero VAD for STT, and Kokoro for TTS. The models are self-hosted alongside TaskFlow, whether running locally or on AWS, without a separate speech API.
+It is one reusable agent runtime, with different capabilities available to it. The current workspace includes Finance, CRM and Support apps, along with source documents and datasets. These give it somewhere to perform real actions: fill forms, save records, retrieve information and generate analysis files. The same runtime handles the different objectives without a separate scripted workflow for each demo.
 
-*Note: This is first prototype*
+I also brought in work from two of my other projects: [whisper-dictate](https://github.com/Kr-Adarsh/whisper-dictate) for voice input and [voice_assistant](https://github.com/Kr-Adarsh/voice_assistant) for spoken replies. This locally built voice layer lets you dictate an objective, review the text and hear the outcome. Speech models run on the app server without a separate speech API; planning and decisions use the selected Gemini or Groq provider.
 
-## System flow:
+*This is a first prototype.*
+
+## What it can do
+
+- **Answer simple questions:** respond naturally to general questions, explain available capabilities and list registered files before deciding whether a task needs tools.
+- **Work through web apps:** inspect pages, look up accounts and submit forms through Playwright, with changes saved in the workspace.
+- **Read local sources:** search PDFs and text documents, then use the relevant excerpts to carry out a task.
+- **Run Python in a sandbox:** generate and execute code for data analysis, returning calculated results, tables and downloadable files. Full datasets stay local; the model sees a bounded profile and compact results.
+- **Keep you informed:** stream actions, observations and verification results to the dashboard, with screenshots, run history and generated artifacts available to inspect.
+- **Accept voice input and speak back:** use the same dashboard control for dictation and spoken outcomes. Typed input works independently of the optional voice layer.
+
+## System flow
+
 ![System workflow](image.png)
 
-## How a task runs
+Type or dictate a request, review it and choose **Start task**. A short LLM intake can answer directly, explain an unavailable action or ask for clarification. Requests that need tools continue into the agent, which plans the steps and carries observations forward as it works. The dashboard shows progress throughout the run.
 
-1. **Start**: You type or dictate an objective in the web dashboard, review it, and choose **Start task**. The server locks the local workspace for a single run and boots the LangGraph loop.
-2. **Plan**: The model breaks the goal into concrete steps and picks one tool at a time based on current observations.
-3. **Execute**:
-   - **Browser**: Fills forms and clicks buttons in real web apps (Finance invoices, CRM accounts, Support tickets) using Playwright.
-   - **Documents**: Searches and reads local invoice PDFs and customer complaint records.
-   - **Python**: Executes analysis scripts in an isolated Linux sandbox to inspect and process CSV tables.
-4. **Persist**: Browser actions write directly to the local SQLite database; data analyses save generated files to disk.
-5. **Verify**: When an action claims completion, an independent read-only verifier checks the database and source files directly. The model is never trusted on its own word.
-6. **Audit and stream**: A final audit ensures only expected database mutations occurred, and progress streams live to the dashboard over SSE. The final outcome is also spoken back in the dashboard.
+Completion goes through independent checks of the saved records, source documents or calculated output, followed by a check for unintended database changes. The final report shows whether the task was verified, failed or needs clarification, with a short spoken reply when voice is enabled.
 
-## Workflow and capabilities
-
-LangGraph coordinates typed subtasks, model decisions, tool execution, observations, memory and verification. The same runtime handles all three demo objectives; there are no scripted invoice, complaint or sales workflows.
-
-| Capability | Operations | Boundary |
-| --- | --- | --- |
-| Browser | Open, inspect, click, type, select and go back | Actual app forms, current control IDs, allowed-origin restrictions |
-| Documents | Inspect files, search and read chunks | Local extraction with bounded excerpts and source provenance |
-| Python | Profile datasets and execute generated analysis | Sample/full local execution under namespace and syscall restrictions |
-
-- Only the current browser page exposes actionable controls. Historical pages retain source-backed evidence and observed values, while documents and web pages remain untrusted task data.
-- Business writes go through browser forms into SQLite. Unknown outcomes require inspection, and transient errors like a pre-commit 503 are surfaced directly so the model can choose whether to retry.
-- A confirmed mutation and observed persisted delta trigger independent verification before another executor decision. Persistence itself is not proof of success.
-- Submitting the same company and invoice number again updates the existing invoice in place. Its record ID and creation time stay intact, and the saved values still pass independent source checks.
-- Verifiers independently check source identity, latest-invoice selection, money, currency, due dates, exact accounts, conditional ticket creation, grounded summaries, and unwanted mutations. Completed runs also pass a deterministic final mutation audit, while multi-task goals receive an additional coverage assessment.
-
-See [the architecture](docs/architecture.md) for component ownership.
-
-## Local CSV analysis
-
-Raw CSV content stays local. The provider receives a bounded profile with shape, column types, statistics and three sample rows. Generated code reads registered paths through `inputs[document_id]`, writes only under `output_dir`, and returns compact metrics or named pandas DataFrames. Tables become local artifacts with bounded previews.
-
-The worker validates code, runs a sample before full execution where applicable, and records input/code hashes and row counts. Supported imports are pandas, numpy, math, statistics, datetime and json. Trusted normalization accepts supported scalar types and flat metrics without rewriting generated code. A successful full execution owns the final result; the model's echo is retained only as a diagnostic. An independent calculation contract recomputes supported grouped comparisons against the full dataset.
-
-Bubblewrap hides host/project directories and credentials and isolates network/process namespaces. Seccomp denies process creation, sockets and namespace changes. Missing isolation fails closed; there is no unsafe fallback. The worker has a 1 GiB address-space limit,8-second CPU limit and15-second wall deadline per stage. Output and artifact transfer are bounded. These are tested prototype safeguards, not a universal security guarantee.
+A few practical choices help keep this loop grounded. Only controls from the current browser page remain actionable, while information gathered earlier stays available as evidence. A saved record is checked before the agent continues, and a successful Python run supplies the actual result rather than relying on the model to repeat it correctly. These decisions, along with the runtime structure and sandbox boundaries, are explained in [the architecture](docs/architecture.md).
 
 ## Run locally
 
@@ -58,6 +38,16 @@ python3 -m venv .venv
 cp .env.example .env
 ```
 
+Set your provider credentials in `.env`. The example configuration uses Gemini:
+
+```bash
+LLM_PROVIDER=gemini
+GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_API_KEY=your-key
+```
+
+To use Groq instead, set `LLM_PROVIDER=groq`, `GROQ_MODEL=openai/gpt-oss-120b` and `GROQ_KEY`. Provider selection is explicit; TaskFlow does not automatically switch providers or models.
+
 For voice input and spoken replies, install the optional assistant dependencies and cache both models once:
 
 ```bash
@@ -68,47 +58,25 @@ For voice input and spoken replies, install the optional assistant dependencies 
 
 Prepare the models as the user running the server. Speech settings are listed in `.env.example`; pass them through the server environment when changing the defaults. Typed tasks work without the assistant dependencies.
 
-For the tested demo provider, set these in `.env`:
-
-```bash
-# -- default to gemini: --
-
-LLM_PROVIDER=gemini
-LLM_MODEL=gemini-3.5-flash-lite
-GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta
-GEMINI_API_KEY=your-key
-GEMINI_MAX_RPM=12
-GEMINI_MAX_RPD=480
-
-# if you're using groq:
-LLM_PROVIDER=groq
-GROQ_MODEL=openai/gpt-oss-120b
-GROQ_KEY=your-key
-```
-
 Then start the server:
 
 ```bash
 .venv/bin/uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open http://127.0.0.1:8000/dashboard. Use one server process and one active run. Reset Demo restores synthetic records while preserving run history; writes and resets from other clients are blocked during an owned run.
+Open http://127.0.0.1:8000/dashboard. Use one server process and one active run. **Reset Demo** restores synthetic records while preserving run history.
 
-Chrome defaults to `/usr/bin/google-chrome`; change `TASKFLOW_CHROME_PATH` if needed. Set `TASKFLOW_WORKSPACE_URL` to the exact server origin when changing the address. Database, screenshots and artifacts default to `data/`; override them with `TASKFLOW_DB_PATH`, `TASKFLOW_SCREENSHOTS_DIR` and `TASKFLOW_ARTIFACTS_DIR`.
+Chrome defaults to `/usr/bin/google-chrome`; change `TASKFLOW_CHROME_PATH` if needed. For a different address or storage location, see [configuration and limits](docs/architecture.md#configuration-and-limits).
 
-Gemini remains selectable with `LLM_PROVIDER=gemini`, `GEMINI_MODEL` and `GEMINI_API_KEY`. The example configuration defaults to Gemini, so explicitly select Groq for the certified demo setup. Provider-specific model settings take precedence over shared `LLM_MODEL`. There is no automatic provider/model fallback.
+## Examples and validation (synthesized)
 
-## Limits and model usage
+The current demos cover three kinds of work:
 
-Defaults are 20 decisions, 600 seconds per run, two verification attempts per task and one replan. Python allows up to three distinct program attempts per task within the shared six-call execution budget. Repeated failed programs and semantic browser cycles are bounded.
+- Find the latest invoice from Acme Corp, enter its amount and due date into Finance, and verify the saved record.
+- Read complaint 4821, check the customer's CRM account, and create a high-priority support ticket if they are an Enterprise customer.
+- Analyze `sales.csv` to find the region with the largest absolute revenue decline between August and September 2026, including the calculated decline.
 
-CSV inputs are limited to 20 MiB, 200,000 rows and 64 columns. PDF/text extraction is local; selected chunks carry document/page/section provenance. A small document may fit entirely in one excerpt. Full CSVs and large result tables are not uploaded.
-
-Structured responses use JSON-schema generation, application-side validation and one bounded schema repair. Groq detects duplicate JSON keys and uses provider rate headers for bounded pacing/retries. Gemini reserves a persistent shared request budget; its default limits are 12 requests per rolling minute and 480 per rolling day. The ledger counts TaskFlow requests, not other clients using the credential.
-
-Quota exhaustion stops honestly. Provider pacing can make a demo take several minutes. Final reports show actual requests and reported tokens; usage is marked partial when a failed response contains no token accounting.
-
-## Tests and demo evidence
+These objectives passed live tests with both Groq and Gemini. The latest recorded full regression suite passed 533 tests; the final conversation, dashboard and speech checks passed 81 tests. See [validation results](docs/validations.md) for the live outcomes, usage and timing.
 
 Run deterministic tests without model calls:
 
@@ -116,22 +84,7 @@ Run deterministic tests without model calls:
 TASKFLOW_RUN_REAL=0 .venv/bin/pytest -q tests
 ```
 
-Real acceptance is opt-in and consumes provider quota. Run a specific case only when you intend to make live requests:
-
-```bash
-TASKFLOW_RUN_REAL=1 LLM_PROVIDER=groq GROQ_MODEL=openai/gpt-oss-120b \
-  .venv/bin/pytest -q -s tests/test_v2_real_acceptance.py::test_v2_invoice
-```
-
-The invoice, complaint and sales-analysis demos passed live with Groq and Gemini, including independent verification, safe 503 recovery and no unwanted mutations. The latest recorded full regression suite passed 506 tests, with 42 focused speech checks also passing. See [validation results](docs/validations.md) for outcomes, usage and timing.
-
-Demo objectives:
-
-1. Find the latest invoice from Acme Corp, extract the amount and due date, enter it into Finance, and verify that it was recorded correctly.
-2. Read complaint 4821, identify the customer, check their CRM account, and if they are an Enterprise customer, create a high-priority support ticket summarizing the complaint.
-3. Analyze sales.csv and identify the region with the largest absolute revenue decline between 2026-08 and 2026-09, including the calculated decline.
-
-Complaint 4822 covers the non-Enterprise no-op in deterministic and live tests. Fixture answers belong to tests, not runtime workflow rules.
+Live acceptance tests consume provider quota and are [opt-in](docs/architecture.md#validation).
 
 ## Live deployment
 
@@ -165,6 +118,7 @@ Company-name aliases and other feature improvs have been leftout, will work on t
 
 ## Author
 
-This was a great project to build and learn from. The voice part now brings in my whisper-dictate work and adds spoken replies. Broader desktop-level tools and actions are still things I'd like to explore.
+This was a great project to build and learn from. In the future, once it's running even more smoothly and supports broader desktop-level tools and actions, at this point I'd love to integrate my [whisper-dictate](https://github.com/kr-adarsh/whisper-dictate) project into this to turn it into a full Jarvis-like assistant..haha, maybe later. 
+[Update: `whisper-dictate` integrated!]
 
 *~Kr-Adarsh*

@@ -37,6 +37,8 @@ Gemini `gemini-3.5-flash-lite` also passed the same three objectives and the non
 
 | Passed | Failed | Duration |
 | ---: | ---: | ---: |
-| 465 | 0 | 198.49s |
+| 533 | 0 | 203.94s |
 
 Covered browser actions, database writes, duplicate protection, failure recovery, context handling, Python isolation, result ownership and independent verification. The real-model end-to-end results are reported separately above.
+
+The regression run skipped 13 opt-in live-provider tests. After the final intake and document-answer presentation changes, 81 focused conversation, dashboard and speech checks passed in 63.05 seconds. These cover direct replies without execution, original-objective handoff, provider failures, safe text rendering, duplicate submissions, stale responses and shared voice playback.

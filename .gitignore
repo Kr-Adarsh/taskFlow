@@ -8,9 +8,11 @@ docs/validation/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
 data/
 scratch/
 *.zip
 *.db
 *.db-shm
 *.db-wal
+Dockerfile

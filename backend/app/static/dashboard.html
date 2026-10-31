@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>TaskFlow — Autonomous AI Task Worker</title>
+<title>TaskFlow</title>
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/theme.css">
 <link rel="stylesheet" href="/static/voice.css">
@@ -22,9 +22,9 @@
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="/dashboard"><span class="brand-mark" aria-hidden="true">TF</span><span><span class="brand-name">TaskFlow</span><span class="brand-subtitle">Autonomous task worker</span></span></a>
+  <a class="brand" href="/dashboard"><span><span class="brand-name">TaskFlow</span><span class="brand-subtitle">Autonomous task worker</span></span></a>
   <div class="header-actions">
-    <a class="btn" id="demo_link" href="https://drive.google.com/file/d/1lp5cEWRHFmGI3GxlO1kwtfdzflHuk9pv/view?usp=drive_link" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit;" title="TaskFlow Demo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>Demo</a>
+    <a class="btn" id="demo_link" href="https://drive.google.com/file/d/1lp5cEWRHFmGI3GxlO1kwtfdzflHuk9pv/view?usp=drive_link" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit;" title="TaskFlow Demo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>Proto Demo</a>
     <span id="model_label" class="model-label" title="The provider and model reported by the actual run">No run selected</span>
     <span id="system_status" class="status-badge status-idle" role="status">Ready</span>
     <button class="btn btn-icon" id="theme_toggle" type="button" aria-label="Switch to dark mode" title="Switch to dark mode"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20.3 15.3A8.5 8.5 0 0 1 8.7 3.7 8.5 8.5 0 1 0 20.3 15.3Z"/></svg></button>
@@ -37,7 +37,7 @@
       <div class="eyebrow">Your objective</div>
       <h1 class="intro">What needs doing?</h1>
       <label class="hidden" for="objective_input">Describe your objective</label>
-      <textarea id="objective_input" class="objective-input" placeholder="Describe the outcome you want. I'll work through the steps." maxlength="4000"></textarea>
+      <textarea id="objective_input" class="objective-input" placeholder="Describe the outcome you want. I'll work through the steps.&#10;&#10;Note: Currently limited to only the exisiting files in the 'Documents'" maxlength="4000"></textarea>
       <div class="examples" aria-label="Example objectives"><button class="example" onclick="setPreset(1)">Invoice intake</button><button class="example" onclick="setPreset(2)">Customer support</button><button class="example" onclick="setPreset(3)">Sales analysis</button></div>
       <div id="task_actions" class="task-actions" data-voice-busy="false">
         <button id="btn_execute" class="btn-run" onclick="startRun()" disabled><span id="run_button_label">Start task</span><span aria-hidden="true">↗</span></button>
@@ -65,11 +65,11 @@
 <script>
 const el = id => document.getElementById(id);
 const terminalStates = new Set(['completed','failed','waiting_for_clarification','interrupted']);
-const statusLabels = {idle:'Ready',planning:'Planning',running:'Working',verifying:'Verifying',completed:'Completed',failed:'Failed',waiting_for_clarification:'Needs clarification',needs_clarification:'Needs clarification',pending:'Queued',blocked:'Blocked',interrupted:'Interrupted'};
+const statusLabels = {idle:'Ready',routing:'Thinking',planning:'Planning',running:'Working',verifying:'Verifying',completed:'Completed',failed:'Failed',waiting_for_clarification:'Needs clarification',needs_clarification:'Needs clarification',pending:'Queued',blocked:'Blocked',interrupted:'Interrupted'};
 let currentRunId = null, eventSource = null, showingScreenshot = false, followingAgent = true;
 let eventCounter = 0, decisions = 0, actions = 0, runStartedAt = null, clock = null, active = false;
 let allEvents = false, followingTimeline = true, screenshotReady = false, noticeTimer = null;
-let verificationBlocked = false;
+let verificationBlocked = false, intakeController = null;
 const events = [], steps = new Map(), controlLabels = new Map(), receivedIds = new Set();
 function node(tag, text = '', cls = '') { const n = document.createElement(tag); n.textContent = text; if (cls) n.className = cls; return n; }
 function humanise(value) { return String(value ?? '').replace(/^@/,'').replace(/[_-]+/g,' ').replace(/^\w/,c=>c.toUpperCase()); }
@@ -99,9 +99,9 @@ async function syncBrowserTheme() {
 }
 el('ws_iframe').addEventListener('load',applyWorkspaceTheme);
 function setPreset(num) { const examples=["Find the latest invoice from Acme Corp, extract the amount and due date, enter it into Finance, and verify that it was recorded correctly.","Read complaint 4821, identify the customer, check their CRM account, and if they are an Enterprise customer, create a high-priority support ticket summarizing the complaint.","Analyze sales.csv and identify the region with the largest absolute revenue decline between 2026-08 and 2026-09, including the calculated decline."]; el('objective_input').value=examples[num-1]||''; updateRunButton(); el('objective_input').focus(); }
-function updateRunButton() { el('btn_execute').disabled=active || Boolean(window.TaskFlowVoice?.isBusy()) || !el('objective_input').value.trim(); window.TaskFlowVoice?.setRunActive(active); el('run_button_label').textContent=active?'Task in progress':'Start task'; }
+function updateRunButton() { el('btn_execute').disabled=active || Boolean(window.TaskFlowVoice?.isBusy()) || !el('objective_input').value.trim(); window.TaskFlowVoice?.setRunActive(active); el('run_button_label').textContent=intakeController?'Thinking…':active?'Task in progress':'Start task'; }
 el('objective_input').addEventListener('input',updateRunButton);
-async function post(url,body) { const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined}); const data=await response.json(); if(!response.ok) throw new Error(typeof data.detail==='string'?data.detail:data.error||'Request failed'); return data; }
+async function post(url,body,signal) { const response=await fetch(url,{signal,method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined}); const data=await response.json(); if(!response.ok) { const error=new Error(typeof data.detail==='string'?data.detail:data.error||'Request failed'); error.providerError=data.provider_error; throw error; } return data; }
 async function resetEnvironment() { try { await post('/api/workspace/reset'); clearPresentation(); currentRunId=null; storageSet('taskflow.run',null); reloadWorkspaceIframe(); el('btn_arm_fault').textContent='Test one failed submit'; notify('Workspace reset.'); } catch(error) { notify(error.message); } }
 async function armFault503() { try { await post('/api/workspace/fault-injection',{target:'finance_create_invoice',count:1}); el('btn_arm_fault').textContent='Recovery test armed'; notify('Next Finance submit will fail once before saving.'); } catch(error) { notify(error.message); } }
 function switchWsTab(url,button) { followingAgent=false; updateFollowAgent(); setWorkspaceView(false); document.querySelectorAll('.ws-tab').forEach(b=>b.classList.toggle('active',b===button)); el('ws_iframe').src=url; }
@@ -121,12 +121,78 @@ function showObservedPage(observation) {
   if(observation.evidence?.screenshot) { screenshotReady=true; if(showingScreenshot) updateScreenshot(); }
   if(observation.evidence?.http_status===503 && observation.evidence?.commit_state==='not_committed') el('btn_arm_fault').textContent='Test one failed submit';
 }
-function updateStatus(status) { const value=String(status).toLowerCase(); el('system_status').textContent=statusLabel(value); el('system_status').className='status-badge status-'+value; el('progress_label').textContent=statusLabel(value); active=['planning','running','verifying'].includes(value); el('btn_arm_fault').disabled=active; el('btn_reset').disabled=active; updateRunButton(); if(!active) stopClock(); }
+function updateStatus(status) { const value=String(status).toLowerCase(); el('system_status').textContent=statusLabel(value); el('system_status').className='status-badge status-'+value; el('progress_label').textContent=statusLabel(value); active=['routing','planning','running','verifying'].includes(value); el('btn_arm_fault').disabled=active; el('btn_reset').disabled=active; updateRunButton(); if(!active) stopClock(); }
 function renderProvider(metadata) { if(!metadata?.model) return; const provider=String(metadata.provider||'').replace(/Provider$/,''); el('model_label').textContent=(provider?humanise(provider)+' · ':'')+metadata.model; }
 function tickClock() { if(runStartedAt) { const seconds=Math.max(0,Math.floor((Date.now()-runStartedAt)/1000)); el('elapsed_time').textContent=seconds<60?seconds+'s':Math.floor(seconds/60)+'m '+String(seconds%60).padStart(2,'0')+'s'; } }
 function stopClock() { if(clock) clearInterval(clock); clock=null; }
-function clearPresentation() { window.TaskFlowSpeech?.stop(); verificationBlocked=false; stopClock(); if(eventSource) eventSource.close(); eventSource=null; events.length=0; steps.clear(); controlLabels.clear(); receivedIds.clear(); eventCounter=decisions=actions=0; runStartedAt=null; screenshotReady=false; el('agent_screenshot').hidden=true; el('agent_screenshot').removeAttribute('src'); el('screenshot_empty').hidden=false; el('screenshot_empty').textContent="The agent's latest browser capture will appear after a browser action."; for(const id of ['timeline_stream','memory_grid','criteria_list','task_graph','final_report']) el(id).replaceChildren(); el('timeline_stream').append(node('p','Waiting for the first event…','timeline-empty')); el('task_graph').append(node('p','Waiting for a plan…','empty')); el('final_report').append(node('p','The result will appear when the run stops.','empty')); el('verif_status').textContent='Not started'; el('outcome_label').textContent='No result yet'; el('outcome_panel').dataset.result=''; el('model_label').textContent='Provider not yet reported'; el('event_count').textContent='0 events'; el('decision_count').textContent='0'; el('action_count').textContent='0'; el('elapsed_time').textContent='—'; el('memory_count').textContent='0 sources'; el('workspace_caption').textContent='Workspace ready'; el('activity_text').textContent='Waiting for the first decision…'; updateStatus('idle'); }
-async function startRun() { const objective=el('objective_input').value.trim(); if(!objective || active || window.TaskFlowVoice?.isBusy()) return; window.TaskFlowSpeech?.beginRun(); clearPresentation(); currentRunId=null; storageSet('taskflow.run',null); updateStatus('planning'); runStartedAt=Date.now(); clock=setInterval(tickClock,1000); try { const data=await post('/api/runs',{objective}); currentRunId=data.run_id; storageSet('taskflow.run',currentRunId); window.TaskFlowSpeech?.watchRun(currentRunId); connectSSE(currentRunId); } catch(error) { updateStatus('failed'); el('activity_text').textContent=error.message; el('final_report').replaceChildren(node('p',error.message,'report-message')); notify(error.message); } }
+function clearPresentation() { intakeController?.abort(); intakeController=null; window.TaskFlowSpeech?.stop(); verificationBlocked=false; stopClock(); if(eventSource) eventSource.close(); eventSource=null; events.length=0; steps.clear(); controlLabels.clear(); receivedIds.clear(); eventCounter=decisions=actions=0; runStartedAt=null; screenshotReady=false; el('agent_screenshot').hidden=true; el('agent_screenshot').removeAttribute('src'); el('screenshot_empty').hidden=false; el('screenshot_empty').textContent="The agent's latest browser capture will appear after a browser action."; for(const id of ['timeline_stream','memory_grid','criteria_list','task_graph','final_report']) el(id).replaceChildren(); el('timeline_stream').append(node('p','Waiting for the first event…','timeline-empty')); el('task_graph').append(node('p','Waiting for a plan…','empty')); el('final_report').append(node('p','The result will appear when the run stops.','empty')); el('verif_status').textContent='Not started'; el('outcome_label').textContent='No result yet'; el('outcome_panel').dataset.result=''; el('model_label').textContent='Provider not yet reported'; el('event_count').textContent='0 events'; el('decision_count').textContent='0'; el('action_count').textContent='0'; el('elapsed_time').textContent='—'; el('memory_count').textContent='0 sources'; el('workspace_caption').textContent='Workspace ready'; el('activity_text').textContent='Waiting for the first decision…'; updateStatus('idle'); }
+function renderConversation(data) {
+  const clarification = data.route === 'clarify';
+  updateStatus(clarification ? 'waiting_for_clarification' : 'idle');
+  renderProvider(data);
+  el('outcome_label').textContent = clarification ? 'Needs clarification' : 'Assistant reply';
+  el('outcome_panel').dataset.result = data.route;
+  const reply = node('p', data.reply, 'report-message');
+  reply.style.whiteSpace = 'pre-wrap';
+  el('final_report').replaceChildren(reply);
+  el('activity_text').textContent = clarification ? 'Please clarify the request before starting a task.' : 'Reply ready. No task was started.';
+  el('verif_status').textContent = 'Not applicable';
+  el('criteria_list').replaceChildren(node('p', 'A conversational reply does not execute or verify a task.', 'empty'));
+  el('task_graph').replaceChildren(node('p', 'No task was started.', 'empty'));
+  el('timeline_stream').replaceChildren(node('p', 'No tool actions were needed.', 'timeline-empty'));
+  if (data.usage?.requests) {
+    const usage = data.usage;
+    const tokens = usage.total_tokens ?? ((usage.prompt_tokens || 0) + (usage.completion_tokens || 0));
+    el('final_report').append(node('p', usage.requests + ' API requests · ' + tokens.toLocaleString() + ' reported tokens' + (usage.incomplete ? ' · usage incomplete' : ''), 'report-meta'));
+  }
+  window.TaskFlowSpeech?.reply(data.reply);
+}
+
+async function startRun() {
+  const objective = el('objective_input').value.trim();
+  if (!objective || active || window.TaskFlowVoice?.isBusy()) return;
+  window.TaskFlowSpeech?.beginRun();
+  clearPresentation();
+  currentRunId = null;
+  storageSet('taskflow.run', null);
+  const controller = new AbortController();
+  intakeController = controller;
+  updateStatus('routing');
+  el('activity_text').textContent = 'Reading your request…';
+  const timeout = setTimeout(() => controller.abort(), 100000);
+  try {
+    const intake = await post('/api/conversation', {message: objective}, controller.signal);
+    if (intakeController !== controller) return;
+    intakeController = null;
+    clearTimeout(timeout);
+    if (intake.route === 'reply' || intake.route === 'clarify') {
+      renderConversation(intake);
+      return;
+    }
+    if (intake.route !== 'execute') throw new Error('The request could not be routed. No task was started.');
+    updateStatus('planning');
+    runStartedAt = Date.now();
+    clock = setInterval(tickClock, 1000);
+    const data = await post('/api/runs', {objective});
+    currentRunId = data.run_id;
+    storageSet('taskflow.run', currentRunId);
+    window.TaskFlowSpeech?.watchRun(currentRunId);
+    connectSSE(currentRunId);
+  } catch (error) {
+    if (controller.signal.aborted && intakeController !== controller) return;
+    intakeController = null;
+    updateStatus('failed');
+    const message = error.name === 'AbortError' ? 'The AI provider took too long to respond. No task was started. Please try again.' : error.message;
+    el('activity_text').textContent = message;
+    el('final_report').replaceChildren(node('p', message, 'report-message'));
+    notify(message);
+    if (error.providerError || error.name === 'AbortError') window.TaskFlowSpeech?.reply(message);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+window.addEventListener('pagehide', () => intakeController?.abort());
+
 function connectSSE(runId) { if(eventSource) eventSource.close(); eventSource=new EventSource('/api/runs/'+encodeURIComponent(runId)+'/stream'); eventSource.onmessage=event=>{try{handleEvent(JSON.parse(event.data));}catch{notify('An event could not be displayed.');}}; eventSource.onerror=()=>{if(active) el('activity_text').textContent='Reconnecting to the run event stream…';}; }
 function timeLabel(timestamp) { const date=new Date(timestamp); return Number.isNaN(date.getTime())?'':date.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}); }
 function actionTitle(tool,args={}) { const field=controlLabels.get(args.element_id)||humanise(args.element_id||'control'); const file=args.document_id||args.query||''; if(tool==='browser_open') { let path=args.url||'';try{path=new URL(path,location.origin).pathname;}catch{} return 'Open '+path; } if(tool==='browser_type') return 'Fill '+field; if(tool==='browser_select') return 'Select '+field; if(tool==='browser_click') return 'Click '+field; if(tool==='browser_back') return 'Go back'; if(tool==='browser_inspect') return 'Inspect current page'; if(tool==='read_document_chunks') return 'Read '+file; if(tool==='inspect_file') return 'Inspect '+file; if(tool==='search_documents'||tool==='document_search') return 'Search documents'+(file?' · '+file:''); if(tool==='profile_dataset') return 'Profile '+file; if(tool==='execute_python') return 'Run local Python analysis'; return humanise(tool||'Decision'); }
@@ -201,7 +267,7 @@ function calculationProof(value) {
 }
 function renderVerification(value) { verificationBlocked=interpretationFailure(value)?.origin==='verifier_interpretation'; const v=value.evidence?.verification_result||value;const hasVerdict=typeof v.verified==='boolean';el('verif_status').textContent=verificationBlocked?'Blocked':hasVerdict?(v.verified?'Passed':'Not verified'):'Checking';const list=el('criteria_list');list.replaceChildren();const proof=calculationProof(value);if(proof) list.append(proof);if(v.summary) list.append(node('p',v.summary,'report-message'));for(const criterion of v.criteria_results||[]) {const row=node('div','','criterion'),heading=node('div','','criterion-title');heading.append(node('span',criterion.criterion),node('span',criterion.passed?'Passed':'Not met','criterion-result '+(criterion.passed?'pass':'fail')));row.append(heading);if(criterion.discrepancy) row.append(node('p',criterion.discrepancy));if(criterion.evidence) row.append(rawDetails(criterion.evidence,'Evidence'));list.append(row);}if(!v.criteria_results?.length && v.evidence) list.append(rawDetails(v.evidence,'Verification evidence')); }
 function renderTasks(tasks) { const box=el('task_graph');box.replaceChildren();for(const task of tasks) {const row=node('div','','task'),heading=node('div','','task-top');heading.append(node('p',task.goal,'task-goal'),node('span',statusLabel(task.status),'status-badge status-'+String(task.status).toLowerCase()));row.append(heading);if(task.dependencies?.length) row.append(node('p','Depends on '+task.dependencies.join(', '),'hint'));const error=task.errors?.at(-1);if(error) { const recovered=task.status==='COMPLETED' || (['PYTHON_RESULT_ERROR','PYTHON_RUNTIME_ERROR','PYTHON_CONTRACT_ERROR'].includes(error.code) && events.some(evt=>evt.event_type==='OBSERVATION' && evt.payload?.task_id===task.task_id && evt.payload?.step>error.step && evt.payload?.ok && evt.payload?.data?.stage==='full')); if(recovered) row.append(rawDetails(error,'Recovered attempt')); else row.append(node('p',error.error,'task-error')); }box.append(row);}if(!tasks.length) box.append(node('p','No plan was produced.','empty')); }
-function renderReport(report) { verificationBlocked=interpretationFailure(report.verification)?.origin==='verifier_interpretation'; renderProvider(report);updateStatus(report.status||'failed');const box=el('final_report');box.replaceChildren();el('outcome_label').textContent=statusLabel(report.status);el('outcome_panel').dataset.result=report.status;const header=node('div','','report-header');header.append(node('strong',statusLabel(report.status)));box.append(header);const duration=Number(report.duration_seconds);if(Number.isFinite(duration)) el('elapsed_time').textContent=duration.toFixed(1)+'s';box.append(node('p',(Number.isFinite(duration)?duration.toFixed(1)+' seconds · ':'')+(report.steps||0)+' decisions','report-meta'));if(verificationBlocked) box.append(node('p','The verifier could not form a valid checking contract. Saved changes are not undone. This does not mean more information is needed from you.','report-message'));else if(report.status==='waiting_for_clarification') box.append(node('p','A requirement or verification check could not be resolved.','report-message'));if(report.error||report.question) box.append(node('p',report.error||report.question,'report-message'));el('activity_text').textContent=report.error||report.question||(report.status==='completed'?'The outcome passed independent verification.':'Run finished.');if(report.status==='waiting_for_clarification' && !verificationBlocked) {const edit=node('button','Edit objective','btn');edit.onclick=()=>el('objective_input').focus();box.append(edit,node('p','Start a new run after resolving the issue. Existing writes are not undone.','hint'));}if(report.usage) {const usage=report.usage,total=usage.total_tokens??((usage.prompt_tokens||0)+(usage.completion_tokens||0));box.append(node('p',(usage.requests||0)+' API requests · '+Number(total).toLocaleString()+' reported tokens'+(usage.incomplete?' · usage incomplete':''),'report-meta'));}for(const task of report.tasks||[]) {if(task.result?.metrics) {const metrics=node('div','','metrics');for(const [key,value] of Object.entries(task.result.metrics)) {const metric=node('div','','metric');metric.append(node('small',humanise(key)),node('strong',typeof value==='number'?value.toLocaleString():String(value)));metrics.append(metric);}box.append(metrics);}}for(const artifact of report.artifacts||[]) {if(!/^\/api\/runs\/[A-Za-z0-9_-]+\/artifacts\//.test(artifact.reference||'')) continue;const link=node('a','Download '+artifact.name,'artifact-link');link.href=artifact.reference;box.append(link);}if(report.verification) renderVerification(report.verification);else el('verif_status').textContent='Not verified'; }
+function renderReport(report) { verificationBlocked=interpretationFailure(report.verification)?.origin==='verifier_interpretation'; renderProvider(report);updateStatus(report.status||'failed');const box=el('final_report');box.replaceChildren();el('outcome_label').textContent=statusLabel(report.status);el('outcome_panel').dataset.result=report.status;const header=node('div','','report-header');header.append(node('strong',statusLabel(report.status)));box.append(header);const duration=Number(report.duration_seconds);if(Number.isFinite(duration)) el('elapsed_time').textContent=duration.toFixed(1)+'s';box.append(node('p',(Number.isFinite(duration)?duration.toFixed(1)+' seconds · ':'')+(report.steps||0)+' decisions','report-meta'));if(verificationBlocked) box.append(node('p','The verifier could not form a valid checking contract. Saved changes are not undone. This does not mean more information is needed from you.','report-message'));else if(report.status==='waiting_for_clarification') box.append(node('p','A requirement or verification check could not be resolved.','report-message'));if(report.error||report.question) box.append(node('p',report.error||report.question,'report-message'));el('activity_text').textContent=report.error||report.question||(report.status==='completed'?'The outcome passed independent verification.':'Run finished.');if(report.status==='waiting_for_clarification' && !verificationBlocked) {const edit=node('button','Edit objective','btn');edit.onclick=()=>el('objective_input').focus();box.append(edit,node('p','Start a new run after resolving the issue. Existing writes are not undone.','hint'));}if(report.usage) {const usage=report.usage,total=usage.total_tokens??((usage.prompt_tokens||0)+(usage.completion_tokens||0));box.append(node('p',(usage.requests||0)+' API requests · '+Number(total).toLocaleString()+' reported tokens'+(usage.incomplete?' · usage incomplete':''),'report-meta'));}for(const task of report.tasks||[]) {if(task.verification_capability==='documents' && task.status==='COMPLETED' && task.result?.verification?.verified) {const answer=task.result.answer??task.result.summary;if(typeof answer==='string') box.append(node('p',answer,'report-message'));box.append(rawDetails(task.result,'Document answer and evidence'));}if(task.result?.metrics) {const metrics=node('div','','metrics');for(const [key,value] of Object.entries(task.result.metrics)) {const metric=node('div','','metric');metric.append(node('small',humanise(key)),node('strong',typeof value==='number'?value.toLocaleString():String(value)));metrics.append(metric);}box.append(metrics);}}for(const artifact of report.artifacts||[]) {if(!/^\/api\/runs\/[A-Za-z0-9_-]+\/artifacts\//.test(artifact.reference||'')) continue;const link=node('a','Download '+artifact.name,'artifact-link');link.href=artifact.reference;box.append(link);}if(report.verification) renderVerification(report.verification);else el('verif_status').textContent='Not verified'; }
 async function restoreRun() { const saved=storageGet('taskflow.run');if(!saved || !/^[A-Za-z0-9_-]{1,80}$/.test(saved)) return;try {const response=await fetch('/api/runs/'+encodeURIComponent(saved));if(!response.ok) {storageSet('taskflow.run',null);return;}const run=await response.json();clearPresentation();currentRunId=run.run_id;el('objective_input').value=run.objective;runStartedAt=new Date(run.created_at).getTime();for(const evt of run.events||[]) handleEvent(evt);if(run.report) renderReport(run.report);else updateStatus(run.status);if(!terminalStates.has(run.status)) {clock=setInterval(tickClock,1000);window.TaskFlowSpeech?.watchRun(currentRunId);connectSSE(currentRunId);}updateRunButton();}catch{notify('The previous run could not be loaded.');} }
 setTheme(window.TaskFlowTheme.get());restoreRun();
 </script>

@@ -2,16 +2,16 @@
 
 TaskFlow takes a natural-language objective and carries it out across a local company workspace. It can read source documents, look up customer accounts, enter invoices, create support tickets and analyze CSV files locally. The model chooses actions; independent verification checks the result before the run can succeed.
 
+Voice input and spoken replies come from a locally built speech layer, adapted from my [whisper-dictate](https://github.com/kr-adarsh/whisper-dictate) project. It uses Faster-Whisper and Silero VAD for STT, and Kokoro for TTS. The models are self-hosted alongside TaskFlow, whether running locally or on AWS, without a separate speech API.
+
 *Note: This is first prototype*
 
 ## System flow:
-<p align="center">
-  <img src="image.png" alt="TaskFlow System Flow" width="750" />
-</p>
+![System workflow](image.png)
 
 ## How a task runs
 
-1. **Start**: You enter an objective in the web dashboard. The server locks the local workspace for a single run and boots the LangGraph loop.
+1. **Start**: You type or dictate an objective in the web dashboard, review it, and choose **Start task**. The server locks the local workspace for a single run and boots the LangGraph loop.
 2. **Plan**: The model breaks the goal into concrete steps and picks one tool at a time based on current observations.
 3. **Execute**:
    - **Browser**: Fills forms and clicks buttons in real web apps (Finance invoices, CRM accounts, Support tickets) using Playwright.
@@ -19,7 +19,7 @@ TaskFlow takes a natural-language objective and carries it out across a local co
    - **Python**: Executes analysis scripts in an isolated Linux sandbox to inspect and process CSV tables.
 4. **Persist**: Browser actions write directly to the local SQLite database; data analyses save generated files to disk.
 5. **Verify**: When an action claims completion, an independent read-only verifier checks the database and source files directly. The model is never trusted on its own word.
-6. **Audit and stream**: A final audit ensures only expected database mutations occurred, and progress streams live to the dashboard over SSE.
+6. **Audit and stream**: A final audit ensures only expected database mutations occurred, and progress streams live to the dashboard over SSE. The final outcome is also spoken back in the dashboard.
 
 ## Workflow and capabilities
 
@@ -57,6 +57,16 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env
 ```
+
+For voice input and spoken replies, install the optional assistant dependencies and cache both models once:
+
+```bash
+.venv/bin/pip install -r requirements-assistant.txt
+.venv/bin/python -m backend.app.voice.stt --download-model
+.venv/bin/python -m backend.app.voice.tts --download-model
+```
+
+Prepare the models as the user running the server. Speech settings are listed in `.env.example`; pass them through the server environment when changing the defaults. Typed tasks work without the assistant dependencies.
 
 For the tested demo provider, set these in `.env`:
 
@@ -113,7 +123,7 @@ TASKFLOW_RUN_REAL=1 LLM_PROVIDER=groq GROQ_MODEL=openai/gpt-oss-120b \
   .venv/bin/pytest -q -s tests/test_v2_real_acceptance.py::test_v2_invoice
 ```
 
-The invoice, complaint and sales-analysis demos passed live with Groq and Gemini, including independent verification, safe 503 recovery and no unwanted mutations. The latest software regression suite passed 465 tests. See [validation results](docs/validations.md) for outcomes, usage and timing.
+The invoice, complaint and sales-analysis demos passed live with Groq and Gemini, including independent verification, safe 503 recovery and no unwanted mutations. The latest recorded full regression suite passed 506 tests, with 42 focused speech checks also passing. See [validation results](docs/validations.md) for outcomes, usage and timing.
 
 Demo objectives:
 
@@ -143,6 +153,8 @@ FastAPI runs inside the container on port `8000`, while Caddy exposes the app ov
 
 The Python sandbox also runs inside Docker, so the container needs the namespace/mount permissions required by Bubblewrap. API keys remain outside the image and are supplied through environment variables.
 
+For a voice-enabled deployment, install `requirements-assistant.txt` in the image, include the bundled browser VAD assets, and persist the Whisper and Kokoro model caches. Microphone capture and playback happen in the browser over HTTPS; STT and TTS run on the app server.
+
 It's deployed as a public demo of the prototype rather than a production multi-user service..
 
 ## Scope
@@ -153,6 +165,6 @@ Company-name aliases and other feature improvs have been leftout, will work on t
 
 ## Author
 
-This was a great project to build and learn from. In the future, once it's running even more smoothly and supports broader desktop-level tools and actions, at this point I'd love to integrate my [whisper-dictate](https://github.com/kr-adarsh/whisper-dictate) project into this to turn it into a full Jarvis-like assistant..haha, maybe later.
+This was a great project to build and learn from. The voice part now brings in my whisper-dictate work and adds spoken replies. Broader desktop-level tools and actions are still things I'd like to explore.
 
 *~Kr-Adarsh*

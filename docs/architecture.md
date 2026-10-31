@@ -7,7 +7,22 @@ flowchart TD
     subgraph UI_Layer ["Interface & Control"]
         UI["Execution<br/>Dashboard"]
         API["FastAPI<br/>Run API"]
+        Mic["Browser Microphone<br/>Silero VAD"]
+        Playback["Browser<br/>Speech Playback"]
+        UI --> Mic
         UI <-->|Stream / Control| API
+    end
+
+    subgraph Voice ["Voice Assistance — STT and TTS"]
+        VoiceAPI["FastAPI<br/>Voice API"]
+        STT["Faster-Whisper<br/>Self-hosted STT"]
+        TTS["Kokoro<br/>Self-hosted TTS"]
+        Mic -->|Recorded audio| VoiceAPI
+        VoiceAPI -->|Transcribe| STT
+        STT -->|Transcript to review| UI
+        UI -->|Final-report text| VoiceAPI
+        VoiceAPI -->|Synthesize| TTS
+        TTS -->|WAV audio| Playback
     end
 
     subgraph Core ["Agent Runtime"]
@@ -57,6 +72,14 @@ flowchart TD
 - Browser forms own business writes. A confirmed mutation plus an observed persisted delta triggers independent verification before another executor decision.
 - Successful full Python execution owns its result. The model's final echo is diagnostic and cannot replace computed metrics.
 - Verifiers independently read sources and persisted state or recompute calculations. Completion also requires a deterministic audit of all business mutations.
+
+## Voice Assistance (STT and TTS)
+
+The locally built voice layer reuses the author's whisper-dictate work. Browser Silero VAD ends a recording when speech stops; Faster-Whisper returns a transcript for review before the existing run API receives the objective. Manual Stop and Cancel remain available.
+
+Kokoro reads short final-report messages for verified completion, failure or clarification. The same dashboard button visualizes speech and stops playback. Historical reports are not replayed, and an audio failure does not change the task result.
+
+`backend/app/voice/` owns model loading and inference; `api/voice.py` exposes speech endpoints. `static/voice.js` handles recording and the shared waveform, while `static/voice-output.js` handles spoken reports. Models are cached and run on the app server, locally or on AWS, with no external speech service. Optional dependencies live in `requirements-assistant.txt`; typed input remains available without them.
 
 ## Boundaries
 

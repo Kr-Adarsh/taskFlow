@@ -14,6 +14,7 @@ from backend.app.workspace.lease import recover_interrupted, mutation_owner, Wor
 from backend.app.tools.browser_tools import browser_manager
 from backend.app.api.workspace import router as workspace_router
 from backend.app.api.runs import router as runs_router
+from backend.app.api.voice import router as voice_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -42,6 +43,7 @@ app.add_middleware(
 
 app.include_router(workspace_router)
 app.include_router(runs_router)
+app.include_router(voice_router)
 
 from pathlib import Path
 from fastapi.responses import RedirectResponse, HTMLResponse

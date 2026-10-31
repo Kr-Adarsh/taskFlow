@@ -1,0 +1,12 @@
+# Speech input
+faster-whisper==1.2.1
+ctranslate2==4.8.0
+av==17.1.0
+huggingface-hub==1.19.0
+tokenizers==0.22.2
+
+# Shared inference runtime and speech output
+onnxruntime==1.26.0
+kokoro-onnx==0.6.1
+espeakng-loader==0.2.4
+phonemizer==3.4.0

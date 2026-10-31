@@ -21,6 +21,7 @@ async def dashboard_page(real_workspace):
             headless=True, args=['--no-sandbox'],
         )
         page = await browser.new_page(viewport={'width': 1440, 'height': 1000})
+        await page.route('**/api/conversation', lambda route: route.fulfill(json={'route': 'execute', 'reply': ''}))
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         await page.goto(browser_manager.base_url + '/dashboard')

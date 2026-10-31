@@ -51,10 +51,17 @@ def provider_model(provider, default):
 
 
 class ProviderError(Exception):
-    def __init__(self, message: str, retriable: bool = False):
+    def __init__(self, message: str, retriable: bool = False, *, code: str | None = None,
+                 user_message: str | None = None):
         super().__init__(message)
         self.message = message
         self.retriable = retriable
+        self.code = code
+        self.user_message = user_message
+
+    @property
+    def notice(self):
+        return {'code': self.code, 'message': self.user_message} if self.code and self.user_message else None
 
 
 class LLMProvider(ABC):
@@ -336,7 +343,8 @@ class GeminiProvider(LLMProvider):
                 connection.execute('DELETE FROM provider_requests WHERE timestamp <= ?', (now - 86400,))
                 count = connection.execute('SELECT COUNT(*) FROM provider_requests WHERE account=?', (self.rate_key,)).fetchone()[0]
                 if count >= self.max_rpd:
-                    raise ProviderError(f'Gemini daily quota limit ({self.max_rpd} requests) reached')
+                    raise ProviderError(f'Gemini daily quota limit ({self.max_rpd} requests) reached',
+                                        code='daily_quota', user_message="Gemini's daily request limit has been reached. Please try again once the quota resets.")
                 timestamps = [row[0] for row in connection.execute('SELECT timestamp FROM provider_requests WHERE account=? AND timestamp>? ORDER BY timestamp', (self.rate_key, now - 60))]
                 if len(timestamps) < self.max_rpm:
                     connection.execute('INSERT INTO provider_requests VALUES (?,?)', (self.rate_key, now))
@@ -344,6 +352,29 @@ class GeminiProvider(LLMProvider):
                 delay = max(0.1, timestamps[0] + 60.5 - now)
             await asyncio.sleep(min(60, delay))
             waited += min(60, delay)
+
+    @staticmethod
+    def _rate_limit_error(response):
+        daily = False
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        error = body.get('error', {}) if isinstance(body, dict) else {}
+        details = error.get('details', []) if isinstance(error, dict) else []
+        for detail in details if isinstance(details, list) else []:
+            if not isinstance(detail, dict) or detail.get('@type') != 'type.googleapis.com/google.rpc.QuotaFailure':
+                continue
+            violations = detail.get('violations', [])
+            for violation in violations if isinstance(violations, list) else []:
+                if isinstance(violation, dict):
+                    quota_id = violation.get('quotaId', violation.get('quota_id', ''))
+                    if isinstance(quota_id, str) and re.search(r'per[_-]?day', quota_id, re.I):
+                        daily = True
+        message = ("Gemini's daily request limit has been reached. Please try again once the quota resets." if daily
+                   else "Gemini's request limit has been reached. Please try again later.")
+        return ProviderError('Gemini HTTP 429', retriable=not daily,
+                             code='daily_quota' if daily else 'rate_limit', user_message=message)
 
     _clean_json_text = staticmethod(GroqProvider._clean_json_text)
 
@@ -433,19 +464,25 @@ class GeminiProvider(LLMProvider):
             try:
                 async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
                     response = await client.post(self.base_url + '/interactions', headers=headers, json=payload)
-            except httpx.TransportError:
+            except httpx.TransportError as error:
                 self.usage['incomplete'] = True
                 self.usage['provider_errors'].append({'code': 'transport_error'})
                 if not attempt:
                     transport_retries += 1
                     await asyncio.sleep(0.5)
                     continue
-                raise ProviderError('Gemini transport failed or request timed out', retriable=True) from None
+                raise ProviderError('Gemini transport failed or request timed out', retriable=True,
+                                    code='provider_timeout' if isinstance(error, httpx.TimeoutException) else 'provider_unavailable',
+                                    user_message=('Gemini took too long to respond. Please try again.'
+                                                  if isinstance(error, httpx.TimeoutException)
+                                                  else 'Gemini could not be reached. Please try again.')) from None
             if response.status_code != 200:
                 self.usage['incomplete'] = True
                 error = {'http_status': response.status_code}
                 self.usage['provider_errors'].append(error)
-                raise ProviderError(f'Gemini HTTP {response.status_code}', retriable=response.status_code in (429, 500, 502, 503, 504))
+                if response.status_code == 429:
+                    raise self._rate_limit_error(response)
+                raise ProviderError(f'Gemini HTTP {response.status_code}', retriable=response.status_code in (500, 502, 503, 504))
             try:
                 data = response.json()
                 if not isinstance(data, dict):

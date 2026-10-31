@@ -1,4 +1,4 @@
-/* Spoken final reports. Task execution never waits for audio generation or playback. */
+/* Conversational replies and spoken final reports. Task execution never waits for audio generation or playback. */
 window.TaskFlowSpeech = (() => {
   let enabled = false, runId = null, announced = false, generation = 0;
   let context, source, analyser, controller, buffer;
@@ -53,6 +53,9 @@ window.TaskFlowSpeech = (() => {
   }
 
   function reportText(report) {
+    if (report.status === 'failed' && report.provider_error?.message) {
+      return (report.provider_error.message + ' The run stopped. Any saved changes remain.').slice(0, 500);
+    }
     if (window.interpretationFailure?.(report.verification)?.origin === 'verifier_interpretation') {
       return 'I could not verify the task result. Please check the details on screen.';
     }
@@ -126,6 +129,13 @@ window.TaskFlowSpeech = (() => {
     void speak(text);
   }
 
+  function reply(text) {
+    if (!enabled || window.TaskFlowVoice?.isBusy() || !text.trim()) return;
+    runId = null;
+    announced = true;
+    void speak(text.length > 500 ? text.slice(0, 497) + '…' : text);
+  }
+
   async function toggle() {
     if (state !== 'reply-ready') { stop(); return; }
     const token = generation;
@@ -141,5 +151,5 @@ window.TaskFlowSpeech = (() => {
     stop();
     if (context) void context.close().catch(() => {});
   });
-  return {configure, beginRun, watchRun, onReport, stop, toggle};
+  return {configure, beginRun, watchRun, onReport, reply, stop, toggle};
 })();

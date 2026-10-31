@@ -19,6 +19,7 @@ async def test_dashboard_task_graph_final_report_and_safe_text(real_workspace):
             browser=await playwright.chromium.launch(executable_path=os.getenv('TASKFLOW_CHROME_PATH','/usr/bin/google-chrome'),headless=True,args=['--no-sandbox'])
             try:
                 page=await browser.new_page()
+                await page.route('**/api/conversation', lambda route: route.fulfill(json={'route': 'execute', 'reply': ''}))
                 await page.goto(browser_manager.base_url+'/dashboard')
                 await page.evaluate('setPreset(3)')
                 assert 'largest absolute revenue decline' in await page.locator('#objective_input').input_value()

@@ -98,10 +98,16 @@ class AgentRunner:
             self._finish_report(objective, run_id, {"run_id": run_id, "status": "interrupted", "error": "Run cancelled before completion"})
             raise
         except Exception as error:
-            message = "Run deadline exceeded" if isinstance(error, TimeoutError) else str(error) if isinstance(error, ProviderError) else f"Run infrastructure failure: {type(error).__name__}"
+            notice = error.notice if isinstance(error, ProviderError) else None
+            message = (notice['message'] + ' The run stopped. Any saved changes remain.' if notice else
+                       "Run deadline exceeded" if isinstance(error, TimeoutError) else str(error) if isinstance(error, ProviderError)
+                       else f"Run infrastructure failure: {type(error).__name__}")
             self._update_run_status(run_id, "failed", error=message)
             self._emit_event(run_id, "FAILURE", {"error": message})
-            return self._finish_report(objective, run_id, {"run_id": run_id, "status": "failed", "error": message})
+            result = {"run_id": run_id, "status": "failed", "error": message}
+            if notice:
+                result['provider_error'] = notice
+            return self._finish_report(objective, run_id, result)
         finally:
             try:
                 try:
@@ -303,6 +309,8 @@ class AgentRunner:
                   "provider": type(self.provider).__name__, "model": getattr(self.provider, "model", "fake"),
                   "verification": verification, "error": result.get("error"), "question": result.get("question"),
                   "state_delta": state_delta(self.pre_state, snapshot_state(self.db_path)) if hasattr(self, "pre_state") else None}
+        if result.get('provider_error'):
+            report['provider_error'] = result['provider_error']
         report.update(self._report_fields())
         self._emit_event(run_id, "FINAL_REPORT", report)
         return {**result, "steps": self.step_count, "report": report}

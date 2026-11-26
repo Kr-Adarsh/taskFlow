@@ -482,7 +482,19 @@ class GeminiProvider(LLMProvider):
                 self.usage['provider_errors'].append(error)
                 if response.status_code == 429:
                     raise self._rate_limit_error(response)
-                raise ProviderError(f'Gemini HTTP {response.status_code}', retriable=response.status_code in (500, 502, 503, 504))
+                if response.status_code in (500, 502, 503, 504):
+                    response_errors.append(error)
+                    if not attempt:
+                        # HTTP retries share the same two-request budget as transport
+                        # retries and schema repairs; no business action is replayed.
+                        transport_retries += 1
+                        await asyncio.sleep(1.0)
+                        continue
+                    self.usage['provider_errors'].extend(item for item in response_errors if 'http_status' not in item)
+                    raise ProviderError(f'Gemini HTTP {response.status_code}', retriable=True,
+                                        code='provider_unavailable',
+                                        user_message='Gemini is temporarily unavailable. Please try again.')
+                raise ProviderError(f'Gemini HTTP {response.status_code}')
             try:
                 data = response.json()
                 if not isinstance(data, dict):
@@ -518,7 +530,7 @@ class GeminiProvider(LLMProvider):
                                    'validation_error': 'Interaction incomplete before a complete structured response',
                                    'completion_cap': self.max_output_tokens}})
                     continue
-                self.usage['provider_errors'].extend(response_errors)
+                self.usage['provider_errors'].extend(item for item in response_errors if 'http_status' not in item)
                 raise ProviderError('Gemini interaction did not complete '
                                     f"(status={diagnostic['status']}; output cap={self.max_output_tokens} tokens)")
             text = ''
@@ -540,8 +552,9 @@ class GeminiProvider(LLMProvider):
                     reason = str(error) if isinstance(error, ValueError) else 'Malformed output structure'
                 response_errors.append({'code': 'schema_validation'})
                 if attempt:
-                    self.usage['provider_errors'].extend(response_errors)
-                    raise ProviderError('Gemini output failed schema/tool validation after one repair') from None
+                    self.usage['provider_errors'].extend(item for item in response_errors if 'http_status' not in item)
+                    reason = 'after one repair' if schema_repairs else 'after retry'
+                    raise ProviderError('Gemini output failed schema/tool validation ' + reason) from None
                 repair = {'instruction': 'Return the COMPLETE corrected JSON object matching the response schema.', 'validation_error': reason}
                 schema_repairs += 1
                 tool = self._repair_tool(parsed) if contract else None

@@ -168,6 +168,8 @@ Gemini and Groq share a structured-generation interface. Responses use JSON-sche
 
 Groq detects duplicate JSON keys and uses provider rate headers for bounded pacing and retries. Gemini reserves a persistent shared request budget. Its default limits are 12 requests per rolling minute and 480 per rolling day, configurable through `GEMINI_MAX_RPM` and `GEMINI_MAX_RPD`. The ledger counts TaskFlow requests, not other applications using the same credential.
 
+Gemini retries HTTP 500, 502, 503 and 504 once after one second, within the same two-request limit shared by transport retries and schema repairs. Each attempt reserves quota; cancellation and run deadlines still apply. Persistent service failures produce a temporary-unavailability notice. These retries repeat model generation, without replaying business actions.
+
 Quota exhaustion stops the run rather than claiming completion. Pacing can make a run take several minutes. Final reports show actual requests and reported token usage; usage is marked partial when a failed response supplies no token accounting.
 
 ## Configuration and limits

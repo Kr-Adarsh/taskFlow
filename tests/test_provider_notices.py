@@ -86,10 +86,13 @@ async def test_transport_errors_keep_retry_budget_and_do_not_claim_quota(tmp_pat
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize('notice', [
+    {'code': 'daily_quota', 'message': "Gemini's daily request limit has been reached. Please try again once the quota resets."},
+    {'code': 'provider_unavailable', 'message': 'Gemini is temporarily unavailable. Please try again.'},
+])
 @pytest.mark.parametrize('saved', [False, True])
-async def test_run_failure_persists_notice_and_preserves_saved_changes(monkeypatch, saved):
+async def test_run_failure_persists_notice_and_preserves_saved_changes(monkeypatch, saved, notice):
     reset_demo_env()
-    notice = {'code': 'daily_quota', 'message': "Gemini's daily request limit has been reached. Please try again once the quota resets."}
     async def noop(*args):
         pass
     monkeypatch.setattr(browser_manager, 'bind_run', noop)
@@ -111,3 +114,27 @@ async def test_run_failure_persists_notice_and_preserves_saved_changes(monkeypat
         assert count == int(saved)
         assert json.loads(event[0])['provider_error'] == notice
         assert connection.execute('SELECT count(*) FROM workspace_lease').fetchone()[0] == 0
+
+
+async def test_persistent_503_notice_reaches_intake_after_one_retry(tmp_path, monkeypatch):
+    calls, waits = [], []
+    def send(request):
+        calls.append(request)
+        return httpx.Response(503, text=SECRET)
+    async def sleep(delay):
+        waits.append(delay)
+    monkeypatch.setattr(providers.asyncio, 'sleep', sleep)
+    provider = GeminiProvider(api_key=SECRET, rate_db_path=tmp_path/'limits.db', transport=httpx.MockTransport(send))
+    monkeypatch.setattr(conversation, 'get_default_provider', lambda: provider)
+    before = snapshot_state()
+    with get_db_connection() as connection:
+        count = connection.execute('SELECT count(*) FROM runs').fetchone()[0]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        response = await client.post('/api/conversation', json={'message': 'What can you do?'})
+    assert response.status_code == 503
+    assert response.json()['provider_error'] == {
+        'code': 'provider_unavailable', 'message': 'Gemini is temporarily unavailable. Please try again.'}
+    assert 'No task was started' in response.json()['detail'] and SECRET not in response.text
+    assert len(calls) == 2 and waits == [1.0] and snapshot_state() == before
+    with get_db_connection() as connection:
+        assert connection.execute('SELECT count(*) FROM runs').fetchone()[0] == count

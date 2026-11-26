@@ -127,13 +127,98 @@ async def test_concurrent_adapters_share_one_daily_reservation():
     assert sum(isinstance(result,ProviderError) for result in results)==1
 
 
-@pytest.mark.parametrize('status',[429,401,503])
+@pytest.mark.parametrize('status',[400,401,403,404,429])
 async def test_http_failures_are_secret_free_and_do_not_retry_business_tools(status):
     provider=adapter(lambda request:httpx.Response(status,text='test-secret'))
     with pytest.raises(ProviderError) as error:
         await provider.generate_structured([],TaskPlan)
     assert 'test-secret' not in str(error.value)
     assert provider.usage_snapshot()['requests']==1 and provider.usage_snapshot()['incomplete']
+
+
+@pytest.mark.parametrize('status', [500, 502, 503, 504])
+async def test_transient_http_error_retries_same_generation_once(monkeypatch, status):
+    calls, waits = [], []
+    async def sleep(delay):
+        waits.append(delay)
+    monkeypatch.setattr(module.asyncio, 'sleep', sleep)
+    def send(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(status, text='test-secret') if len(calls) == 1 else response(PLAN)
+    provider = adapter(send)
+    result, metadata = await provider.generate_structured([], TaskPlan)
+    assert result.objective == PLAN['objective']
+    assert len(calls) == 2 and calls[0] == calls[1] and waits == [1.0]
+    assert metadata['attempts'] == 2 and metadata['transport_retries'] == 1
+    assert metadata['schema_repairs'] == 0 and metadata['response_errors'] == [{'http_status': status}]
+    usage = provider.usage_snapshot()
+    assert usage['requests'] == 2 and usage['total_tokens'] == 7 and usage['incomplete']
+    assert usage['provider_errors'] == [{'http_status': status}]
+    with sqlite3.connect(provider.rate_db_path) as connection:
+        assert connection.execute('SELECT COUNT(*) FROM provider_requests').fetchone()[0] == 2
+    assert 'test-secret' not in json.dumps(metadata)
+
+
+@pytest.mark.parametrize('status', [500, 502, 503, 504])
+async def test_persistent_http_error_stops_after_two_requests_with_safe_notice(monkeypatch, status):
+    waits = []
+    async def sleep(delay):
+        waits.append(delay)
+    monkeypatch.setattr(module.asyncio, 'sleep', sleep)
+    provider = adapter(lambda request: httpx.Response(status, text='test-secret'))
+    with pytest.raises(ProviderError, match=f'Gemini HTTP {status}') as failure:
+        await provider.generate_structured([], TaskPlan)
+    assert provider.usage_snapshot()['requests'] == 2 and waits == [1.0]
+    assert provider.usage_snapshot()['provider_errors'] == [{'http_status': status}] * 2
+    assert failure.value.retriable and failure.value.notice == {
+        'code': 'provider_unavailable', 'message': 'Gemini is temporarily unavailable. Please try again.'}
+    assert 'test-secret' not in str(failure.value) + json.dumps(failure.value.notice)
+
+
+@pytest.mark.parametrize('first,second', [
+    ('http', 'invalid'), ('invalid', 'http'), ('http', 'transport'), ('transport', 'http'),
+])
+async def test_http_retry_and_repairs_share_two_request_ceiling(monkeypatch, first, second):
+    calls = []
+    async def sleep(delay):
+        pass
+    monkeypatch.setattr(module.asyncio, 'sleep', sleep)
+    def send(request):
+        calls.append(request)
+        kind = (first, second)[len(calls) - 1]
+        if kind == 'transport':
+            raise httpx.ReadTimeout('test-secret', request=request)
+        return httpx.Response(503, text='test-secret') if kind == 'http' else response({'invalid': True})
+    provider = adapter(send)
+    with pytest.raises(ProviderError) as failure:
+        await provider.generate_structured([], TaskPlan)
+    assert len(calls) == 2 and provider.usage_snapshot()['requests'] == 2
+    if second == 'invalid':
+        assert 'after retry' in str(failure.value)
+    if 'invalid' in (first, second):
+        errors = provider.usage_snapshot()['provider_errors']
+        assert errors.count({'http_status': 503}) == 1
+        assert errors.count({'code': 'schema_validation'}) == 1
+
+
+async def test_http_retry_still_obeys_daily_guard(monkeypatch):
+    async def sleep(delay):
+        pass
+    monkeypatch.setattr(module.asyncio, 'sleep', sleep)
+    provider = adapter(lambda request: httpx.Response(503), max_rpd=1)
+    with pytest.raises(ProviderError, match='daily quota'):
+        await provider.generate_structured([], TaskPlan)
+    assert provider.usage_snapshot()['requests'] == 1
+
+
+async def test_http_retry_backoff_remains_cancellable(monkeypatch):
+    async def sleep(delay):
+        raise asyncio.CancelledError()
+    monkeypatch.setattr(module.asyncio, 'sleep', sleep)
+    provider = adapter(lambda request: httpx.Response(503))
+    with pytest.raises(asyncio.CancelledError):
+        await provider.generate_structured([], TaskPlan)
+    assert provider.usage_snapshot()['requests'] == 1
 
 
 async def test_timeout_marks_usage_unknown_without_leaking_error_body():

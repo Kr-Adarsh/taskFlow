@@ -14,6 +14,7 @@ pytestmark = pytest.mark.anyio
     ('daily_quota', 429, "Gemini's daily request limit has been reached. Please try again once the quota resets."),
     ('rate_limit', 429, "Gemini's request limit has been reached. Please try again later."),
     ('provider_timeout', 504, 'Gemini took too long to respond. Please try again.'),
+    ('provider_unavailable', 503, 'Gemini is temporarily unavailable. Please try again.'),
 ])
 async def test_intake_notice_is_visible_spoken_once_and_does_not_start_task(dashboard_page, code, status, message):
     page, _ = dashboard_page
@@ -39,7 +40,11 @@ async def test_intake_notice_is_visible_spoken_once_and_does_not_start_task(dash
     await expect(page.locator('#voice_waveform')).to_be_hidden()
 
 
-async def test_running_task_notice_is_spoken_with_saved_changes_explanation(dashboard_page):
+@pytest.mark.parametrize('code,message', [
+    ('rate_limit', "Gemini's request limit has been reached. Please try again later."),
+    ('provider_unavailable', 'Gemini is temporarily unavailable. Please try again.'),
+])
+async def test_running_task_notice_is_spoken_with_saved_changes_explanation(dashboard_page, code, message):
     page, _ = dashboard_page
     speech = []
     async def speak(route):
@@ -47,9 +52,8 @@ async def test_running_task_notice_is_spoken_with_saved_changes_explanation(dash
         await route.fulfill(content_type='audio/wav', body=audio())
     await page.route('**/api/voice/speak', speak)
     await setup(page)
-    message = "Gemini's request limit has been reached. Please try again later."
     warning = ' The run stopped. Any saved changes remain.'
-    payload = {'error': message + warning, 'provider_error': {'code': 'rate_limit', 'message': message}}
+    payload = {'error': message + warning, 'provider_error': {'code': code, 'message': message}}
     await report(page, status='failed', **payload)
     await expect(page.locator('#voice_record')).to_have_attribute('aria-label', 'Stop speaking')
     await expect(page.locator('#final_report')).to_contain_text(message + warning)
